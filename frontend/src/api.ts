@@ -1,4 +1,5 @@
 export type ColumnType = "text" | "number" | "date";
+export type ExtractMode = "auto" | "summary" | "table";
 
 export interface ColumnDef {
   key: string;
@@ -13,13 +14,20 @@ export interface ExtractMeta {
   pages_processed: number;
   missing_fields_count: number;
   ai_used: boolean;
+  ai_provider?: string | null;
+  ai_skipped_reason?: string | null;
+  mode?: "summary" | "table";
+  total_rows?: number;
+  rows_truncated?: boolean;
+  balance_mismatches?: number;
   storage_note: string;
 }
 
 export type ExtractedRow = {
   _row_id: number;
   _page: number;
-  [key: string]: string | number | null;
+  _balance_check?: "ok" | "mismatch";
+  [key: string]: string | number | null | undefined;
 };
 
 export interface ExtractSuccessResponse {
@@ -51,6 +59,8 @@ export class ApiError extends Error {
   }
 }
 
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/+$/, "");
+
 export async function extractDocument(params: {
   file: File;
   documentType: string;
@@ -58,6 +68,7 @@ export async function extractDocument(params: {
   password?: string;
   pageRange?: string;
   dateFormat: "DD/MM/YYYY" | "MM/DD/YYYY";
+  mode?: ExtractMode;
 }): Promise<ExtractSuccessResponse> {
   const form = new FormData();
   form.append("file", params.file);
@@ -71,8 +82,9 @@ export async function extractDocument(params: {
   if (params.password) form.append("password", params.password);
   if (params.pageRange) form.append("page_range", params.pageRange);
   form.append("date_format", params.dateFormat);
+  form.append("mode", params.mode || "auto");
 
-  const res = await fetch("/v1/extract", {
+  const res = await fetch(`${API_BASE}/v1/extract`, {
     method: "POST",
     body: form,
   });

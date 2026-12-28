@@ -21,6 +21,12 @@ class ExtractMeta(BaseModel):
     pages_processed: int
     missing_fields_count: int
     ai_used: bool
+    ai_provider: str | None = None
+    ai_skipped_reason: str | None = None
+    mode: Literal["summary", "table"] = "summary"
+    total_rows: int = 0
+    rows_truncated: bool = False
+    balance_mismatches: int = 0
     storage_note: str = "File processed in RAM only and discarded."
 
 

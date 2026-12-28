@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowDownRight,
   ArrowRight,
+  ArrowUpRight,
   Building2,
   Calendar,
+  CheckCircle2,
   CircleDollarSign,
   Download,
   FileBadge2,
@@ -17,10 +20,14 @@ import {
   ReceiptText,
   RefreshCw,
   ShieldCheck,
+  Table2,
   Tag,
   Trash2,
+  TrendingDown,
+  TrendingUp,
   UploadCloud,
   UserCircle,
+  Wallet,
   Zap,
 } from "lucide-react";
 import {
@@ -29,6 +36,7 @@ import {
   type ColumnType,
   type ExtractedRow,
   type ExtractMeta,
+  type ExtractMode,
   extractDocument,
 } from "./api";
 import { buildCsvString, buildJsonString, downloadCsv, downloadJson, downloadXlsx } from "./utils/export";
@@ -53,11 +61,14 @@ const PRESETS: Record<string, ColumnDef[]> = {
     { key: "notice_period", label: "Notice Period", type: "text", hint: "e.g., Immediate, 30 days" },
   ],
   bank_statement: [
-    { key: "account_holder", label: "Account Holder", type: "text", hint: "Name on the account" },
-    { key: "account_number", label: "Account Number", type: "text", hint: "Masked or full account number" },
-    { key: "statement_date", label: "Statement Date", type: "date", hint: "Period end or issue date" },
-    { key: "opening_balance", label: "Opening Balance", type: "number", hint: "Starting balance" },
-    { key: "closing_balance", label: "Closing Balance", type: "number", hint: "Ending balance" },
+    { key: "date", label: "Date", type: "date", hint: "Transaction date" },
+    { key: "description", label: "Description", type: "text", hint: "Narration or particulars" },
+    { key: "debit", label: "Debit", type: "number", hint: "Withdrawal / Dr amount" },
+    { key: "credit", label: "Credit", type: "number", hint: "Deposit / Cr amount" },
+    { key: "balance", label: "Balance", type: "number", hint: "Running closing balance" },
+  ],
+  auto_table: [
+    { key: "auto", label: "Auto-detect columns", type: "text", hint: "Reads table headers directly from file" },
   ],
   receipt: [
     { key: "merchant_name", label: "Merchant Name", type: "text", hint: "Store or restaurant name" },
@@ -75,7 +86,109 @@ const PRESETS: Record<string, ColumnDef[]> = {
   ],
 };
 
-type PresetKey = "invoice" | "resume" | "bank_statement" | "receipt" | "contract";
+type PresetKey = "invoice" | "resume" | "bank_statement" | "auto_table" | "receipt" | "contract";
+
+function formatProviderName(provider?: string | null): string {
+  if (!provider) return "AI";
+  if (provider === "gemini") return "Gemini AI";
+  if (provider === "groq") return "Groq AI";
+  return provider;
+}
+
+function formatMethodSummary(meta: ExtractMeta): string {
+  const isTable = meta.mode === "table";
+  if (meta.ai_used) {
+    const prov = formatProviderName(meta.ai_provider);
+    return isTable ? `Python Tables + ${prov} column map` : `Regex + ${prov}`;
+  }
+  return isTable ? "Python Tables only · $0 AI" : "Regex only · $0 AI";
+}
+
+function isBlankVal(val: string | number | null | undefined): boolean {
+  return val === null || val === undefined || val === "";
+}
+
+function colWords(c: ColumnDef): string {
+  return `${c.key} ${c.label}`.toLowerCase();
+}
+
+function isDebitCol(c: ColumnDef): boolean {
+  const w = colWords(c);
+  return c.type === "number" && (w.includes("debit") || w.includes("withdrawal"));
+}
+
+function isCreditCol(c: ColumnDef): boolean {
+  const w = colWords(c);
+  return c.type === "number" && (w.includes("credit") || w.includes("deposit"));
+}
+
+function isDescriptionCol(c: ColumnDef): boolean {
+  const w = colWords(c);
+  return (
+    c.type === "text" &&
+    (w.includes("description") ||
+      w.includes("narration") ||
+      w.includes("particular") ||
+      w.includes("detail") ||
+      w.includes("remark") ||
+      w.includes("memo"))
+  );
+}
+
+function isMoneyCol(c: ColumnDef): boolean {
+  if (c.type !== "number") return false;
+  const w = colWords(c);
+  return (
+    w.includes("debit") ||
+    w.includes("credit") ||
+    w.includes("withdrawal") ||
+    w.includes("deposit") ||
+    w.includes("balance") ||
+    w.includes("amount") ||
+    w.includes("total") ||
+    w.includes("tax") ||
+    w.includes("price")
+  );
+}
+
+function isOpeningBalanceRow(row: ExtractedRow, columns: ColumnDef[]): boolean {
+  return columns.some((c) => {
+    if (c.type !== "text") return false;
+    const txt = String(row[c.key] ?? "").toLowerCase();
+    return (
+      txt.includes("opening balance") ||
+      txt.includes("brought forward") ||
+      txt.includes("opening bal") ||
+      /\bb\/f\b/.test(txt)
+    );
+  });
+}
+
+function isUnexpectedMissing(
+  row: ExtractedRow,
+  col: ColumnDef,
+  columns: ColumnDef[],
+  mode?: "summary" | "table"
+): boolean {
+  if (!isBlankVal(row[col.key])) return false;
+  if (mode !== "table") return true;
+
+  const isDebit = isDebitCol(col);
+  const isCredit = isCreditCol(col);
+  if (isDebit || isCredit) {
+    if (isOpeningBalanceRow(row, columns)) return false;
+    const paired = columns.find((c) => (isDebit ? isCreditCol(c) : isDebitCol(c)));
+    if (paired && !isBlankVal(row[paired.key])) return false;
+  }
+  return true;
+}
+
+function formatMoneyDisplay(val: number): string {
+  return val.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
 
 function toMachineKey(label: string): string {
   return (
@@ -87,11 +200,11 @@ function toMachineKey(label: string): string {
   );
 }
 
-function flipDateString(value: string, targetFormat: "DD/MM/YYYY" | "MM/DD/YYYY"): string {
+function flipDateString(value: string): string {
   const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(value.trim());
   if (!m) return value;
   const [, a, b, y] = m;
-  return targetFormat === "MM/DD/YYYY" ? `${b}/${a}/${y}` : `${b}/${a}/${y}`;
+  return `${b}/${a}/${y}`;
 }
 
 function columnTypeShort(type: ColumnType): string {
@@ -129,6 +242,7 @@ export default function App() {
   const [file, setFile] = useState<File | null>(null);
   const [dragging, setDragging] = useState(false);
   const [docType, setDocType] = useState<PresetKey | "custom">("invoice");
+  const [extractMode, setExtractMode] = useState<ExtractMode>("auto");
   const [columns, setColumns] = useState<ColumnDef[]>(PRESETS.invoice);
   const [newLabel, setNewLabel] = useState("");
   const [newType, setNewType] = useState<ColumnType>("text");
@@ -142,6 +256,7 @@ export default function App() {
 
   const [dateFormat, setDateFormat] = useState<"DD/MM/YYYY" | "MM/DD/YYYY">("DD/MM/YYYY");
   const [outputFormat, setOutputFormat] = useState<"xlsx" | "csv" | "json">("xlsx");
+  const [focusedCell, setFocusedCell] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -178,6 +293,11 @@ export default function App() {
   function applyPreset(preset: PresetKey) {
     setDocType(preset);
     setColumns(PRESETS[preset].map((c) => ({ ...c })));
+    if (preset === "bank_statement" || preset === "auto_table") {
+      setExtractMode("table");
+    } else {
+      setExtractMode("summary");
+    }
     setErrorMsg(null);
   }
 
@@ -196,7 +316,10 @@ export default function App() {
       return;
     }
     setDocType("custom");
-    setColumns((prev) => [...prev, { key, label, type: newType, hint: newHint.trim() || undefined }]);
+    setColumns((prev) => [
+      ...prev.filter((c) => c.key !== "auto"),
+      { key, label, type: newType, hint: newHint.trim() || undefined },
+    ]);
     setNewLabel("");
     setNewHint("");
     setNewType("text");
@@ -240,6 +363,7 @@ export default function App() {
         password: passwordNeeded ? password : undefined,
         pageRange: effectiveRange || undefined,
         dateFormat,
+        mode: extractMode,
       });
       const elapsedSec = Math.max(0.1, Number(((performance.now() - startedAt) / 1000).toFixed(1)));
 
@@ -308,7 +432,7 @@ export default function App() {
       const copy = { ...r };
       for (const k of dateKeys) {
         if (typeof copy[k] === "string") {
-          copy[k] = flipDateString(copy[k] as string, nextFmt);
+          copy[k] = flipDateString(copy[k] as string);
         }
       }
       return copy;
@@ -473,6 +597,12 @@ export default function App() {
                   <Landmark size={15} /> Bank Statement
                 </button>
                 <button
+                  className={`preset-btn ${docType === "auto_table" ? "active" : ""}`}
+                  onClick={() => applyPreset("auto_table")}
+                >
+                  <Table2 size={15} /> Any Table (Auto)
+                </button>
+                <button
                   className={`preset-btn ${docType === "receipt" ? "active" : ""}`}
                   onClick={() => applyPreset("receipt")}
                 >
@@ -489,6 +619,33 @@ export default function App() {
                   onClick={clearToCustom}
                 >
                   <RefreshCw size={15} /> Clear / Custom
+                </button>
+              </div>
+
+              <div className="micro-label" style={{ marginTop: 18 }}>
+                EXTRACTION MODE
+              </div>
+              <div className="rv-seg" style={{ marginBottom: 4 }}>
+                <button
+                  type="button"
+                  className={extractMode === "auto" ? "active" : ""}
+                  onClick={() => setExtractMode("auto")}
+                >
+                  Auto
+                </button>
+                <button
+                  type="button"
+                  className={extractMode === "summary" ? "active" : ""}
+                  onClick={() => setExtractMode("summary")}
+                >
+                  Summary (1 row)
+                </button>
+                <button
+                  type="button"
+                  className={extractMode === "table" ? "active" : ""}
+                  onClick={() => setExtractMode("table")}
+                >
+                  Table (Multi-row)
                 </button>
               </div>
 
@@ -606,20 +763,23 @@ export default function App() {
                 <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
                   <path
                     d="M6.25 2.25H13.75L18.75 7.25V20.5C18.75 21.1904 18.1904 21.75 17.5 21.75H6.25C5.55964 21.75 5 21.1904 5 20.5V3.5C5 2.80964 5.55964 2.25 6.25 2.25Z"
-                    stroke="#334155"
+                    fill="#ffffff"
+                    stroke="#dc2626"
                     strokeWidth="1.5"
                     strokeLinejoin="round"
                   />
                   <path
-                    d="M13.5 2.25V7.5H18.75"
-                    stroke="#334155"
+                    d="M13.5 2.25V7.5H18.75Z"
+                    fill="#fca5a5"
+                    stroke="#dc2626"
                     strokeWidth="1.5"
                     strokeLinejoin="round"
                   />
                   {/* Classic clean PDF ribbon loop */}
                   <path
                     d="M11.6 10.6C11.3 10.1 10.9 10.2 10.9 10.8C10.9 12 11.7 13.7 12.8 14.9C13.7 15.8 14.9 16.4 15.4 16C15.9 15.6 15.3 14.9 14.2 14.9C12.7 14.9 10.6 15.6 9.3 16.5C8.5 17.1 8.1 17.7 8.5 18C8.9 18.3 9.7 17.6 10.5 16.2C11.4 14.5 11.9 12.3 11.6 10.6Z"
-                    stroke="#334155"
+                    fill="#dc2626"
+                    stroke="#dc2626"
                     strokeWidth="1.25"
                     strokeLinecap="round"
                     strokeLinejoin="round"
@@ -644,9 +804,7 @@ export default function App() {
                   ) : null}
                   <span className="rv-dot">•</span>
                   <span>
-                    {review.meta.ai_used
-                      ? "Hybrid Agent Verification (Regex + Gemini AI)"
-                      : "Hybrid Agent Verification (Regex + Schema Match)"}
+                    Hybrid Agent Verification ({formatMethodSummary(review.meta)})
                   </span>
                 </div>
                 <div className="rv-verified-pill">
@@ -661,9 +819,31 @@ export default function App() {
                       />
                     </svg>
                   </span>
-                  {review.meta.missing_fields_count === 0
-                    ? "Extraction Verified · 100% Schema Match"
-                    : `Extraction Verified · ${review.meta.missing_fields_count} missing field(s)`}
+                  {(() => {
+                    const realMissing = review.rows.reduce(
+                      (acc, r) =>
+                        acc +
+                        review.columns.filter((c) =>
+                          isUnexpectedMissing(r, c, review.columns, review.meta.mode)
+                        ).length,
+                      0
+                    );
+                    if (review.meta.balance_mismatches && review.meta.balance_mismatches > 0) {
+                      return `${review.rows.length} row(s) · ${review.meta.balance_mismatches} balance mismatch(es)`;
+                    }
+                    if (realMissing === 0 && review.meta.mode === "table") {
+                      const hasBalCheck = review.rows.some(
+                        (r) => r._balance_check === "ok" || r._balance_check === "mismatch"
+                      );
+                      return hasBalCheck
+                        ? `Extraction Verified · ${review.rows.length} row(s) · All balances match`
+                        : `Extraction Verified · ${review.rows.length} row(s) · Ready for Excel`;
+                    }
+                    if (realMissing === 0) {
+                      return `Extraction Verified · ${review.rows.length} row(s) · 100% Schema Match`;
+                    }
+                    return `Extraction Verified · ${review.rows.length} row(s) · ${realMissing} missing field(s)`;
+                  })()}
                 </div>
               </div>
             </div>
@@ -752,31 +932,182 @@ export default function App() {
               <pre className="code-preview">{buildJsonString(review.columns, review.rows)}</pre>
             </section>
           ) : (() => {
+            const isTableMode = review.meta.mode === "table";
             const totalFields = review.rows.length * review.columns.length;
-            const missingFields = review.rows.reduce(
+            const unexpectedMissing = review.rows.reduce(
               (acc, r) =>
                 acc +
-                review.columns.filter((c) => {
-                  const v = r[c.key];
-                  return v === null || v === undefined || v === "";
-                }).length,
+                review.columns.filter((c) =>
+                  isUnexpectedMissing(r, c, review.columns, review.meta.mode)
+                ).length,
               0
             );
-            const foundFields = totalFields - missingFields;
+            const rawBlankCount = review.rows.reduce(
+              (acc, r) => acc + review.columns.filter((c) => isBlankVal(r[c.key])).length,
+              0
+            );
+            const foundFields = totalFields - rawBlankCount;
             const pageLabel = `${review.meta.pages_processed} ${
               review.meta.pages_processed === 1 ? "page" : "pages"
             }`;
-            const methodLabel = review.meta.ai_used ? "Regex + AI" : "Regex only";
+            const methodLabel = formatMethodSummary(review.meta);
+            const rowLabel = `${review.rows.length} ${review.rows.length === 1 ? "row" : "rows"}`;
+
+            const debitCol = isTableMode ? review.columns.find(isDebitCol) : undefined;
+            const creditCol = isTableMode ? review.columns.find(isCreditCol) : undefined;
+            const balCol = isTableMode
+              ? review.columns.find(
+                  (c) => c.type === "number" && colWords(c).includes("balance")
+                )
+              : undefined;
+            const sumNum = (key: string) =>
+              review.rows.reduce(
+                (acc, r) => (typeof r[key] === "number" ? acc + (r[key] as number) : acc),
+                0
+              );
+            const totalDebit = debitCol ? sumNum(debitCol.key) : null;
+            const totalCredit = creditCol ? sumNum(creditCol.key) : null;
+            const closingBal =
+              balCol && review.rows.length > 0
+                ? ([...review.rows]
+                    .reverse()
+                    .find((r) => typeof r[balCol.key] === "number")?.[balCol.key] as
+                    | number
+                    | undefined) ?? null
+                : null;
+            const hasBalCheck = review.rows.some(
+              (r) => r._balance_check === "ok" || r._balance_check === "mismatch"
+            );
+
             return (
               <>
+                {review.meta.rows_truncated && (
+                  <div className="error-banner" style={{ marginBottom: 12 }}>
+                    <AlertTriangle size={16} />{" "}
+                    <span>Row limit reached — output truncated to {review.rows.length} rows. Select a smaller page range to capture remaining rows.</span>
+                  </div>
+                )}
+                {review.meta.balance_mismatches && review.meta.balance_mismatches > 0 ? (
+                  <div className="error-banner" style={{ marginBottom: 12 }}>
+                    <AlertTriangle size={16} />{" "}
+                    <span>
+                      Running balance check flagged {review.meta.balance_mismatches} row(s). Review rows marked{" "}
+                      <strong>Check</strong> before downloading.
+                    </span>
+                  </div>
+                ) : null}
+
+                {isTableMode && (totalDebit !== null || totalCredit !== null || closingBal !== null) && (
+                  <div className="rv-ledger-strip" role="region" aria-label="Statement summary">
+                    {totalDebit !== null && (
+                      <div className="rv-ledger-stat">
+                        <div className="rv-ledger-icon debit" aria-hidden="true">
+                          <ArrowDownRight size={17} strokeWidth={2.2} />
+                        </div>
+                        <div className="rv-ledger-body">
+                          <span className="rv-ledger-label">Total Debit</span>
+                          <span className="rv-ledger-val">{formatMoneyDisplay(totalDebit)}</span>
+                        </div>
+                      </div>
+                    )}
+                    {totalCredit !== null && (
+                      <div className="rv-ledger-stat">
+                        <div className="rv-ledger-icon credit" aria-hidden="true">
+                          <ArrowUpRight size={17} strokeWidth={2.2} />
+                        </div>
+                        <div className="rv-ledger-body">
+                          <span className="rv-ledger-label">Total Credit</span>
+                          <span className="rv-ledger-val">{formatMoneyDisplay(totalCredit)}</span>
+                        </div>
+                      </div>
+                    )}
+                    {totalDebit !== null && totalCredit !== null && (() => {
+                      const net = totalCredit - totalDebit;
+                      const isPos = net >= 0;
+                      return (
+                        <div className="rv-ledger-stat">
+                          <div className="rv-ledger-icon net" aria-hidden="true">
+                            {isPos ? (
+                              <TrendingUp size={17} strokeWidth={2.2} />
+                            ) : (
+                              <TrendingDown size={17} strokeWidth={2.2} />
+                            )}
+                          </div>
+                          <div className="rv-ledger-body">
+                            <span className="rv-ledger-label">Net Cash Flow</span>
+                            <span className={`rv-ledger-val ${isPos ? "pos" : "neg"}`}>
+                              {isPos ? "+" : "−"}
+                              {formatMoneyDisplay(Math.abs(net))}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                    {closingBal !== null && (
+                      <div className="rv-ledger-stat">
+                        <div className="rv-ledger-icon balance" aria-hidden="true">
+                          <Wallet size={17} strokeWidth={2.1} />
+                        </div>
+                        <div className="rv-ledger-body">
+                          <span className="rv-ledger-label">Closing Balance</span>
+                          <span className="rv-ledger-val">{formatMoneyDisplay(closingBal)}</span>
+                        </div>
+                      </div>
+                    )}
+                    {hasBalCheck && (() => {
+                      const mismatchCount = review.meta.balance_mismatches ?? 0;
+                      const hasErr = mismatchCount > 0;
+                      return (
+                        <div className="rv-ledger-stat">
+                          <div
+                            className={`rv-ledger-icon ${hasErr ? "warn" : "verified"}`}
+                            aria-hidden="true"
+                          >
+                            {hasErr ? (
+                              <AlertTriangle size={17} strokeWidth={2.1} />
+                            ) : (
+                              <ShieldCheck size={17} strokeWidth={2.1} />
+                            )}
+                          </div>
+                          <div className="rv-ledger-body">
+                            <span className="rv-ledger-label">Math Check</span>
+                            <span className={`rv-ledger-pill ${hasErr ? "bad" : "ok"}`}>
+                              {hasErr ? (
+                                `${mismatchCount} mismatch${mismatchCount === 1 ? "" : "es"}`
+                              ) : (
+                                <>
+                                  <CheckCircle2 size={13} strokeWidth={2.4} />
+                                  Balanced
+                                </>
+                              )}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
+
                 <div className="rv-stats-line" aria-live="polite">
                   <span>{pageLabel}</span>
                   <span className="rv-dot">·</span>
-                  <span>
-                    {foundFields}/{totalFields} fields found
-                  </span>
+                  <span>{rowLabel}</span>
                   <span className="rv-dot">·</span>
-                  <span>{missingFields} missing</span>
+                  {isTableMode ? (
+                    <span>
+                      {unexpectedMissing === 0
+                        ? "0 issues"
+                        : `${unexpectedMissing} missing`}
+                    </span>
+                  ) : (
+                    <>
+                      <span>
+                        {foundFields}/{totalFields} fields found
+                      </span>
+                      <span className="rv-dot">·</span>
+                      <span>{unexpectedMissing} missing</span>
+                    </>
+                  )}
                   {review.elapsedSec ? (
                     <>
                       <span className="rv-dot">·</span>
@@ -792,16 +1123,23 @@ export default function App() {
                     <table className="rv-table">
                       <thead>
                         <tr>
-                          <th style={{ width: 72 }}>Page</th>
-                          {review.columns.map((c) => (
-                            <th key={c.key}>
-                              {c.label}{" "}
-                              <span className="rv-type-pill">
-                                {c.type === "number" ? "numeric" : c.type}
-                              </span>
-                            </th>
-                          ))}
-                          <th style={{ width: 76, textAlign: "center" }}>Actions</th>
+                          <th style={{ width: 68 }}>Page</th>
+                          {review.columns.map((c) => {
+                            const desc = isDescriptionCol(c);
+                            const money = isMoneyCol(c);
+                            return (
+                              <th
+                                key={c.key}
+                                className={`${desc ? "rv-th-desc" : ""} ${money ? "rv-th-num" : ""}`}
+                              >
+                                {c.label}{" "}
+                                <span className="rv-type-pill">
+                                  {c.type === "number" ? "numeric" : c.type}
+                                </span>
+                              </th>
+                            );
+                          })}
+                          <th style={{ width: 70, textAlign: "center" }}>Actions</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -809,20 +1147,46 @@ export default function App() {
                           <tr key={row._row_id ?? rIdx}>
                             <td>
                               <span className="rv-page-pill">p. {row._page}</span>
+                              {row._balance_check === "mismatch" && (
+                                <div style={{ color: "#b45309", fontSize: 10, fontWeight: 700, marginTop: 3 }}>
+                                  Check
+                                </div>
+                              )}
                             </td>
                             {review.columns.map((c) => {
                               const val = row[c.key];
-                              const isMissing = val === null || val === undefined || val === "";
+                              const isBlank = isBlankVal(val);
+                              const showMissing = isUnexpectedMissing(
+                                row,
+                                c,
+                                review.columns,
+                                review.meta.mode
+                              );
+                              const desc = isDescriptionCol(c);
+                              const money = isMoneyCol(c);
+                              const cellKey = `${rIdx}:${c.key}`;
+                              const isFocused = focusedCell === cellKey;
+                              const displayValue = isBlank
+                                ? ""
+                                : money && typeof val === "number" && !isFocused
+                                  ? formatMoneyDisplay(val)
+                                  : String(val);
+
                               return (
-                                <td key={c.key}>
-                                  <div className={`rv-cell-wrap ${isMissing ? "missing" : ""}`}>
+                                <td
+                                  key={c.key}
+                                  className={`${desc ? "rv-td-desc" : ""} ${money ? "rv-td-num" : ""}`}
+                                >
+                                  <div className={`rv-cell-wrap ${showMissing ? "missing" : ""}`}>
                                     <input
-                                      className={`rv-cell-input ${isMissing ? "missing" : ""}`}
-                                      placeholder="— Not found"
-                                      value={isMissing ? "" : String(val)}
+                                      className={`rv-cell-input ${showMissing ? "missing" : isBlank ? "blank-ok" : ""} ${money ? "num" : ""}`}
+                                      placeholder={showMissing ? "— Not found" : isTableMode ? "—" : ""}
+                                      value={displayValue}
+                                      onFocus={() => setFocusedCell(cellKey)}
+                                      onBlur={() => setFocusedCell((prev) => (prev === cellKey ? null : prev))}
                                       onChange={(e) => updateCell(rIdx, c, e.target.value)}
                                     />
-                                    {isMissing && <span className="rv-missing-dot" />}
+                                    {showMissing && <span className="rv-missing-dot" />}
                                   </div>
                                 </td>
                               );
