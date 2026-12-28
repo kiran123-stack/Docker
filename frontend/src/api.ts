@@ -89,7 +89,19 @@ export async function extractDocument(params: {
     body: form,
   });
 
-  const body = (await res.json()) as ExtractSuccessResponse | ApiErrorPayload;
+  // Safely parse JSON: if a hosting proxy returns an HTML 502/504 error page,
+  // throw a clear ApiError with the HTTP status instead of a confusing JSON SyntaxError.
+  let body: ExtractSuccessResponse | ApiErrorPayload;
+  try {
+    body = (await res.json()) as ExtractSuccessResponse | ApiErrorPayload;
+  } catch {
+    throw new ApiError(
+      res.status,
+      res.status === 504 ? "PROCESSING_TIMEOUT" : "BAD_SERVER_RESPONSE",
+      `Server returned an unreadable response (HTTP ${res.status}). If the backend is waking up, please retry in a few seconds.`
+    );
+  }
+
   if (!res.ok || body.status === "error") {
     const err = (body as ApiErrorPayload).error;
     throw new ApiError(

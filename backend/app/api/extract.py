@@ -68,6 +68,8 @@ def _get_semaphore() -> asyncio.Semaphore:
 
 
 def _get_client_ip(request: Request, settings: Settings) -> str:
+    # Behind Render/Railway/Nginx, request.client.host is the proxy IP, not the user's IP.
+    # Enable TRUST_PROXY_HEADERS=true in production so each user gets their own rate limit.
     if settings.trust_proxy_headers:
         xff = request.headers.get("x-forwarded-for", "").strip()
         if xff:
@@ -78,7 +80,11 @@ def _get_client_ip(request: Request, settings: Settings) -> str:
 
 
 async def _read_upload_limited(file: UploadFile, max_mb: int) -> bytes:
-    """Read upload strictly into RAM, aborting immediately if size exceeds max_mb."""
+    """Read upload strictly into RAM in 1 MB chunks.
+
+    Aborts immediately once total bytes exceed max_mb so a huge upload
+    cannot fill up container RAM before validation runs.
+    """
     max_bytes = max_mb * 1024 * 1024
     buf = bytearray()
     while True:
@@ -368,6 +374,7 @@ async def extract_document(
     retry_count = 0
     pages_processed = 0
     error_code: str | None = None
+    error_type: str | None = None
     data: bytes | None = None
 
     try:
@@ -452,8 +459,10 @@ async def extract_document(
     except AppError as exc:
         error_code = exc.code
         raise
-    except Exception:
+    except Exception as exc:
+        # Record only the exception class name (never message/content) for safe debugging.
         error_code = "EXTRACTION_FAILED"
+        error_type = type(exc).__name__
         raise AppError(
             500,
             "EXTRACTION_FAILED",
@@ -469,4 +478,5 @@ async def extract_document(
             tokens_used=tokens_used,
             retry_count=retry_count,
             error_code=error_code,
+            error_type=error_type,
         )

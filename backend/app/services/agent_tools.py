@@ -27,6 +27,8 @@ _GST_RE = re.compile(r"\b\d{2}[A-Z]{5}\d{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}\b")
 _PAN_RE = re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b")
 
 _CURRENCY_SYMBOL_RE = re.compile(r"[₹$€£¥·]")
+# Currency words use lookarounds instead of \b so "Rs." (with a trailing dot)
+# is stripped cleanly instead of leaving a stray leading "." before the digits.
 _CURRENCY_CODE_RE = re.compile(
     r"(?<!\w)(?:rs\.?|inr|usd|eur|gbp|cad|aud|sgd|aed)(?!\w)", re.IGNORECASE
 )
@@ -305,7 +307,10 @@ def inspect_document_structure(
         pages.append(PageText(page=1, text="\n".join(chunks)))
 
     else:  # txt
-        text = data.decode("utf-8-sig")
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise AppError(400, "CORRUPT_FILE", "TXT file must be valid UTF-8 encoded text.")
         lines = [re.sub(r"\s+", " ", ln).strip() for ln in text.splitlines() if ln.strip()]
         chunk_size = 60
         virtual_pages = [lines[i : i + chunk_size] for i in range(0, len(lines), chunk_size)] or [[]]
@@ -376,7 +381,8 @@ def _extract_pdf_page_by_word_coords(page: pymupdf.Page, hint_tokens: set[str]) 
     if not words:
         return []
 
-    # Group words into visual lines by vertical midpoint (tolerance 4.5 pt)
+    # Group words into visual lines by vertical midpoint.
+    # Debug tip: if tilted/tight PDF rows merge together, lower 4.5 to ~2.5-3.0 pt.
     sorted_words = sorted(words, key=lambda w: ((w[1] + w[3]) / 2.0, w[0]))
     lines: list[list[tuple]] = []
     current_line: list[tuple] = []
@@ -663,7 +669,10 @@ def extract_tables_from_document(
             used_methods.add("docx_tables")
 
     else:  # txt
-        text = data.decode("utf-8-sig")
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise AppError(400, "CORRUPT_FILE", "TXT file must be valid UTF-8 encoded text.")
         lines = [ln.rstrip() for ln in text.splitlines() if ln.strip()]
         has_any_text = bool(lines)
         chunk_size = 60
@@ -955,6 +964,8 @@ def verify_bank_balances(rows: list[dict[str, Any]], columns: list[ColumnDef]) -
                     continue
                 expected = pb - d_val + c_val
             results.append((curr_r, abs(expected - cb) <= 0.05))
+        # Ignore tiny floating-point rounding drift (up to 5 paise / cents).
+        # Debug tip: raise 0.05 only if a bank rounds balances to whole units.
         return results
 
     fwd = evaluate(rows)

@@ -164,6 +164,10 @@ function isOpeningBalanceRow(row: ExtractedRow, columns: ColumnDef[]): boolean {
   });
 }
 
+// Option 1 smart empty-cell rule:
+// - In Summary mode (Invoice/Resume/etc.), every empty cell is flagged as missing.
+// - In Table mode (Bank Statement), an empty Debit OR Credit is normal when its paired
+//   column has a value (or on an Opening Balance row). Real gaps still get flagged.
 function isUnexpectedMissing(
   row: ExtractedRow,
   col: ColumnDef,
@@ -270,12 +274,18 @@ export default function App() {
     }
   });
 
-  // Save active review edits to sessionStorage
+  // Save active review edits to sessionStorage ONLY (never localStorage).
+  // Wrapped in try/catch so strict private-mode browsers or storage quota limits
+  // on very large tables never crash the UI.
   useEffect(() => {
-    if (review) {
-      sessionStorage.setItem(SESSION_KEY, JSON.stringify(review));
-    } else {
-      sessionStorage.removeItem(SESSION_KEY);
+    try {
+      if (review) {
+        sessionStorage.setItem(SESSION_KEY, JSON.stringify(review));
+      } else {
+        sessionStorage.removeItem(SESSION_KEY);
+      }
+    } catch {
+      // Non-fatal: table stays editable in React state even if sessionStorage is unavailable.
     }
   }, [review]);
 
@@ -454,11 +464,15 @@ export default function App() {
 
   function handleDownload(kind: "xlsx" | "csv" | "json") {
     if (!review) return;
-    if (kind === "xlsx") downloadXlsx(review.columns, review.rows, review.meta.file_name);
-    if (kind === "csv") downloadCsv(review.columns, review.rows, review.meta.file_name);
-    if (kind === "json") downloadJson(review.columns, review.rows, review.meta.file_name);
-    // Instant Client Wipe after download completes (PRD Step 6)
-    wipeAll();
+    try {
+      if (kind === "xlsx") downloadXlsx(review.columns, review.rows, review.meta.file_name);
+      if (kind === "csv") downloadCsv(review.columns, review.rows, review.meta.file_name);
+      if (kind === "json") downloadJson(review.columns, review.rows, review.meta.file_name);
+      // Instant Client Wipe only AFTER export succeeds so a failed download never loses data.
+      wipeAll();
+    } catch {
+      setErrorMsg("Could not generate the export file. Your table data is still safe—please try another format.");
+    }
   }
 
   return (
@@ -916,6 +930,13 @@ export default function App() {
               </button>
             </div>
           </div>
+
+          {/* Show export error banner inside Review view if download fails */}
+          {errorMsg && (
+            <div className="error-banner" style={{ marginBottom: 12 }}>
+              <AlertTriangle size={16} /> <span>{errorMsg}</span>
+            </div>
+          )}
 
           {outputFormat === "csv" ? (
             <section className="card preview-card">

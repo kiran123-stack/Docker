@@ -34,6 +34,11 @@ async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    # Log only the exception class name (never str(exc), which may contain user data)
+    # so you can identify unexpected bugs in logs while keeping the response safe.
+    logging.getLogger("doc_extractor.error").error(
+        "Unhandled exception on %s: %s", request.url.path, type(exc).__name__
+    )
     err = AppError(
         500,
         "EXTRACTION_FAILED",

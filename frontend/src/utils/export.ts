@@ -31,6 +31,7 @@ function baseName(fileName: string): string {
   return (fileName || "extracted").replace(/\.[^.]+$/, "") + "_extracted";
 }
 
+// Converts 0-based column index to Excel letter (0 -> "A", 25 -> "Z", 26 -> "AA").
 function colIndexToLetter(index: number): string {
   let n = index;
   let result = "";
@@ -122,6 +123,9 @@ export function downloadXlsx(columns: ColumnDef[], rows: ExtractedRow[], fileNam
   if (rows.length > 1 && numericCols.length > 0) {
     const lastRow = rows.length + 1;
     const summaryRows: XLSX.CellObject[][] = [];
+    // Store BOTH the cached numeric value (`v`) AND the Excel formula (`f`).
+    // Why: Excel recalculates `f` live when edited, while Quick Look / pandas / readers
+    // that don't evaluate formulas immediately display the exact `v` total instead of blank.
     const pushRow = (label: string, val: number, formula?: string) => {
       const labelCell: XLSX.CellObject = { t: "s", v: label };
       const valCell: XLSX.CellObject = formula
