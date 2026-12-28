@@ -493,7 +493,8 @@ export default function App() {
               />
               <rect x="3" y="7" width="10" height="7" rx="1.8" fill="#16A34A" />
             </svg>
-            <span>Bank-grade Privacy · In-Memory (RAM Only) · No Data Stored</span>
+            <span className="pill-secure-full">Bank-grade Privacy · In-Memory (RAM Only) · No Data Stored</span>
+            <span className="pill-secure-short">RAM Only · No Storage</span>
           </div>
           <span className="tls-tag">Session TLS 1.3 • AES-256</span>
         </div>

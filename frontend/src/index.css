@@ -1119,12 +1119,52 @@ body {
   color: #64748b;
 }
 
+.pill-secure-short {
+  display: none;
+}
+
 @media (max-width: 720px) {
   .rv-summary-right {
     text-align: left;
   }
   .tls-tag {
     display: none;
+  }
+}
+
+/* Mobile-only header cleanup — desktop (>640px) stays unchanged */
+@media (max-width: 640px) {
+  .topbar {
+    height: 56px;
+    padding: 0 14px;
+    gap: 10px;
+  }
+  .brand {
+    flex-shrink: 0;
+    font-size: 16px;
+    gap: 8px;
+  }
+  .topbar-trust {
+    gap: 0;
+    min-width: 0;
+  }
+  .pill-secure {
+    padding: 5px 10px;
+    gap: 5px;
+    font-size: 11px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .pill-secure svg {
+    width: 12px;
+    height: 12px;
+    flex-shrink: 0;
+  }
+  .pill-secure-full {
+    display: none;
+  }
+  .pill-secure-short {
+    display: inline;
   }
 }
 
